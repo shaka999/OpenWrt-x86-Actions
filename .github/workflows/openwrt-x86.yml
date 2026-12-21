@@ -45,6 +45,8 @@ env:
   DIY_P2_SH: diy-part2.sh
   # 第三阶段：安装第三方 feeds 之后执行，用于预装 Open-Box（预编译运行时，非源码包）
   DIY_P3_SH: diy-part3.sh
+  # 第四阶段：编译期预装 Gately + luci-app-gately（替代 Lucky）
+  DIY_P4_SH: diy-part4.sh
   # Open-Box 预置参数（见 diy-part3.sh 顶部说明）
   # latest = 每次构建在线解析上游最新 release（上游只保留最近 10 个 release，锁旧版本会 404）；
   # 需要可复现时改成具体 tag，例如 v0.1.403。
@@ -52,6 +54,9 @@ env:
   OPENBOX_ARCH: x64
   OPENBOX_PANEL_PORT: 3036
   OPENBOX_MIRRORS: https://gh-proxy.com/ https://ghfast.top/
+  # Gately 预置参数（见 diy-part4.sh 顶部说明；需要锁版本时改为具体 tag 如 v0.7.9）
+  GATELY_VERSION: latest
+  GATELY_ARCH: amd64
   # 固件只发布到 Release：Release 附件不计入 Actions storage 配额。
   # 原 upload-artifact 步骤已移除（私有仓库仅 500 MB 配额，单个固件包约 1.1 GB）。
   UPLOAD_FIRMWARE: true
@@ -327,6 +332,14 @@ jobs:
         cd openwrt
         $GITHUB_WORKSPACE/$DIY_P3_SH
 
+    - name: Preinstall Gately
+      # 在 feeds install 之后、make defconfig 之前执行（替代 Lucky）。
+      # 下载官方 OpenWrt ipk（含 gately + luci-app-gately），校验 SHA256 后解包进 openwrt/files/。
+      run: |
+        chmod +x $DIY_P4_SH
+        cd openwrt
+        $GITHUB_WORKSPACE/$DIY_P4_SH
+
     - name: Download package
       id: package
       run: |
@@ -494,6 +507,9 @@ jobs:
         # 用 latest 时版本会随上游变动，这里留痕便于回溯。
         if [ -n "${OPENBOX_VERSION_RESOLVED:-}" ]; then
           echo "Open-Box: ${OPENBOX_VERSION_RESOLVED}" >> release.txt
+        fi
+        if [ -n "${GATELY_VERSION_RESOLVED:-}" ]; then
+          echo "Gately: ${GATELY_VERSION_RESOLVED}" >> release.txt
         fi
         # 上游来源留痕：check job 解析出的 commit
         SHA="${{ needs.check.outputs.upstream_sha }}"

@@ -28,6 +28,7 @@
 
 - **LuCI**：`http://<路由器IP>` — 默认简体中文、argon 主题
 - **Open-Box 面板**：`http://<路由器IP>:3036` — 首次访问设置面板密码
+- **Gately 面板**：`http://<路由器IP>:16680`（或在 LuCI「服务 → Gately」打开）— 初始账号 `admin` / `gately.cn`
 
 ---
 
@@ -39,7 +40,7 @@
 |---|---|
 | 源码 | `immortalwrt/immortalwrt` @ `v25.12.2`（tag 锁定） |
 | feeds | `packages` / `luci` / `routing` 按 **commit 锁定**（与 ImmortalWrt 官方发版配法一致） |
-| 第三方 feed | `lucky`、`istore`、`bandix` + `bandixcore`、`partexp`（见 `diy-part1.sh`） |
+| 第三方 feed | `istore`、`bandix` + `bandixcore`、`partexp`（见 `diy-part1.sh`） |
 | 额外引入 | `luci-app-onliner`（xuanranran fork，含中文） |
 
 ### 上游跟随策略（2026-11 起）
@@ -136,11 +137,32 @@ CONFIG_VERSION_FILENAMES=y
 
 启动顺序经刻意设计：`S98openbox-panel` → `S99openbox`，让内核**等网络完全就绪后再启动**。
 
-### 已选插件（`.config`，**210** 个包）
+## Gately（编译期预装，替代 Lucky）
+
+[Gately](https://github.com/wangwanjie/gately) 是 Apache-2.0 开源的一体化网络网关（DDNS、Web 反向代理、自动 ACME SSL 证书、Docker 管理等），用于替代闭源的 Lucky。
+
+`diy-part4.sh` 在编译期下载官方 `gately_<ver>_openwrt_amd64.ipk` 与 `luci-app-gately_<ver>_openwrt_all.ipk`，经 `checksums.txt` SHA256 校验后解包写入 `openwrt/files/` 覆盖层：
+
+```
+/usr/bin/gately                                   静态二进制
+/etc/init.d/gately                                procd 服务脚本
+/etc/config/gately                                UCI 配置
+/lib/upgrade/keep.d/gately                        刷机自动保留 /etc/gately/
+/usr/libexec/rpcd/luci.gately                     LuCI rpcd
+/usr/share/luci/menu.d/luci-app-gately.json       LuCI 菜单（服务 → Gately）
+/usr/share/rpcd/acl.d/luci-app-gately.json        LuCI ACL
+/www/luci-static/resources/view/gately/main.js    LuCI 视图
+/usr/lib/lua/luci/i18n/gately.*.lmo               LuCI 翻译
+/etc/uci-defaults/98-gately-enable                首启启用开机自启
+```
+
+版本默认 `latest`（实际版本号记录在 Release 说明中）；如需锁死版本，改 workflow 中 `GATELY_VERSION` 即可。
+
+### 已选插件（`.config`，**207** 个包）
 
 | 类别 | 内容 |
 |---|---|
-| 代理 / 网络 | `luci-app-lucky`、`luci-app-upnp`、`miniupnpd-nftables`、`adguardhome` + `luci-app-adguardhome`（见下节） |
+| 代理 / 网络 | `Gately`（`diy-part4.sh` 预装）、`luci-app-upnp`、`miniupnpd-nftables`、`adguardhome` + `luci-app-adguardhome`（见下节） |
 | 容器 | `docker` + `dockerd` + `docker-compose` + `luci-app-dockerman` |
 | 存储 | `luci-app-diskman`、`parted`、`resize2fs`、`btrfs-progs`、`f2fs-tools`、`exfat-*` |
 | 文件管理 | `luci-app-filemanager`、`nano`、`vim` |
@@ -153,6 +175,7 @@ CONFIG_VERSION_FILENAMES=y
 **已移除的插件**（原配置项以注释保留，取消注释即可恢复）：
 
 - `luci-app-openclash`（及自动带入的 `ruby` / `ruby-yaml` / `unzip` / `ca-bundle`）
+- `lucky` / `luci-app-lucky` / `luci-i18n-lucky-zh-cn`（已替换为开源 `Gately`）
 
 ### AdGuard Home（2026-11 启用并预置配置）
 
@@ -324,6 +347,7 @@ moby 的 `hack/make/binary-daemon` 会从构建机 PATH 复制嵌套可执行文
 |---|---|
 | `Free Disk Space` | 释放 runner 预装内容 |
 | `Preinstall Open-Box` | feeds install 之后、`make defconfig` **之前**解包 Open-Box 到 `files/` 覆盖层 |
+| `Preinstall Gately` | 紧随其后下载校验并解包 Gately + `luci-app-gately` 到 `files/` 覆盖层 |
 | `Pre-build space check` | 清理残缺的 `tmp/` 中间文件；断言可用 ≥ **30 G** |
 | `Purge ccache leftovers` | 兜底删除 `.ccache`（ccache 已停用） |
 | `Clean Go module cache` | 避免跨构建污染 |
@@ -389,6 +413,7 @@ Open-Box 预装  0.19 G
 | `diy-part1.sh` | feeds update **之前**执行：添加第三方 feed、引入 onliner |
 | `diy-part2.sh` | feeds install **之后**执行：dockerd 修复、中文翻译修补 |
 | `diy-part3.sh` | **Open-Box 编译期预装**：下载预编译包并写入 `files/` 覆盖层 |
+| `diy-part4.sh` | **Gately 编译期预装**：下载校验官方 ipk 并写入 `files/` 覆盖层（替代 Lucky） |
 | `feeds.conf.default` | feeds 定义（commit 锁定） |
 | `files/` | 覆盖到固件的个性化文件（argon 主题等） |
 | `.github/workflows/openwrt-x86.yml` | 构建流程 |

@@ -15,8 +15,7 @@
 
 # --- ImmortalWrt 与官方源都未收录的第三方插件，各自上游 ---
 
-# Lucky —— 内网穿透 / DDNS / 端口转发 / Web 服务（含本体 lucky + luci-app-lucky）
-echo 'src-git lucky https://github.com/gdy666/luci-app-lucky.git;main' >> feeds.conf.default
+# Lucky 已替换为开源的 Gately（见 diy-part4.sh 编译期预装，不再拉取 gdy666/luci-app-lucky）
 
 # iStore 插件商店（同时提供 taskd / luci-lib-taskd / luci-lib-xterm）
 echo 'src-git istore https://github.com/linkease/istore.git;main' >> feeds.conf.default
