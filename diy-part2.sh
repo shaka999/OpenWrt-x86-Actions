@@ -200,11 +200,10 @@ else
 fi
 
 # ---------- AdGuard Home 接入配置自检 ----------
-# 出厂配置由本仓库 files/ 覆盖层提供：
-#   files/etc/adguardhome/adguardhome.yaml   DNS 监听 5353，上游 127.0.0.1:7853
-#   files/etc/config/adguardhome             enabled=1
-#   files/etc/uci-defaults/97-adguardhome-chain  把 dnsmasq 上游改到 5353
-# 这里只做校验，确认三份文件都被正确打包进覆盖层。
+# 出厂配置由本仓库 files/ 覆盖层提供（方案 A：Open-Box 国内直连上游）：
+#   files/etc/adguardhome/adguardhome.yaml     DNS 监听 127.0.0.1:5353，上游国内 DoH + 纯 IP fallback
+#   files/etc/config/adguardhome               enabled=1, work_dir=/opt/adguardhome
+#   files/etc/uci-defaults/97-adguardhome-chain 仅初始化权限与 work_dir，不干预 dnsmasq / Open-Box
 if [ -f files/etc/adguardhome/adguardhome.yaml ]; then
 	if grep -qE '^\s+port: 5353$' files/etc/adguardhome/adguardhome.yaml; then
 		echo "[agh] OK   adguardhome.yaml dns.port=5353"
@@ -212,9 +211,9 @@ if [ -f files/etc/adguardhome/adguardhome.yaml ]; then
 		echo "[agh] FAIL adguardhome.yaml 的 dns.port 不是 5353 —— 会与 dnsmasq 抢 53"
 	fi
 	if grep -qE '^\s+- 127\.0\.0\.1:7853$' files/etc/adguardhome/adguardhome.yaml; then
-		echo "[agh] OK   upstream_dns=127.0.0.1:7853（指向 Open-Box / sing-box）"
+		echo "[agh] FAIL adguardhome.yaml 上游指回 127.0.0.1:7853 —— 会与 Open-Box 形成 5353 ⇄ 7853 死循环"
 	else
-		echo "[agh] WARN upstream_dns 未指向 sing-box 的 7853，请人工确认"
+		echo "[agh] OK   upstream_dns 未指向 127.0.0.1:7853（无环路）"
 	fi
 	# 用 -F 固定字符串：bcrypt 哈希形如 $2b$10$...，正则里 $ 是行尾锚点，会漏判
 	if grep -qF 'password: $2b$' files/etc/adguardhome/adguardhome.yaml; then
@@ -233,7 +232,11 @@ else
 fi
 
 if [ -x files/etc/uci-defaults/97-adguardhome-chain ]; then
-	echo "[agh] OK   uci-defaults/97-adguardhome-chain 可执行"
+	if grep -q 'dnsmasq-takeover.txt' files/etc/uci-defaults/97-adguardhome-chain; then
+		echo "[agh] FAIL 97-adguardhome-chain 仍在修改 dnsmasq-takeover.txt，会破坏 Open-Box 接管"
+	else
+		echo "[agh] OK   uci-defaults/97-adguardhome-chain 可执行且不干预 dnsmasq / Open-Box"
+	fi
 else
 	echo "[agh] FAIL uci-defaults/97-adguardhome-chain 缺失或不可执行"
 fi

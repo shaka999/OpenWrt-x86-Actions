@@ -1,16 +1,18 @@
 # AdGuard Home —— 出厂预置配置（schema v34，对应 adguardhome 0.107.78）
 #
-# 端口规划（本机实测占用情况）：
-#   53   dnsmasq（LAN 入口，不改动）
-#   7853 Open-Box / sing-box 的 DNS 入口（不改动）
-#   5353 AdGuard Home 的 DNS —— 默认端口 53 已被 dnsmasq 占用，故下移到 5353
-#   3000 AdGuard Home 的 Web 管理界面
-#   22 / 80 / 443 / 7891 / 9095 / 2026（Open-Box 面板）均未冲突
+# 端口规划（方案 A：AdGuard Home 作为 Open-Box 的国内直连上游）：
+#   53   dnsmasq（LAN 入口，由 Open-Box 接管指向 7853）
+#   7853 Open-Box（sing-box / mihomo）DNS 入口
+#   5353 AdGuard Home DNS —— 仅监听 127.0.0.1，承接 Open-Box 转发的国内直连查询
+#   3000 AdGuard Home Web 管理界面
 #
-# 上游指向 127.0.0.1:7853（Open-Box 的 sing-box），这样接进链路后：
-#   客户端 → dnsmasq:53 → AdGuard:5353（过滤）→ sing-box:7853（分流/fakeip）→ 外网
-# 若不想要 AdGuard 参与，把 dnsmasq 的 server 改回 127.0.0.1#7853 即可，
-# 本服务不启动也不影响任何现有功能。
+# 完整链路：
+#   客户端 → dnsmasq:53 → Open-Box:7853
+#             ├─ 国内直连域名 → AdGuard Home:5353 → 国内加密 DoH（阿里 / 腾讯 / 360）
+#             └─ 海外代理域名 → FakeIP → 代理节点
+#
+# ⚠️ 严禁将 upstream_dns 指向 127.0.0.1:7853 或 127.0.0.1:53，否则会与 Open-Box
+#    形成 5353 ⇄ 7853 死循环导致所有国内域名 SERVFAIL。
 #
 # 密码：bcrypt(cost=10)。明文见 README「AdGuard Home」一节，登录后请立即修改。
 
@@ -25,26 +27,28 @@ users:
     password: $2b$10$cnOaBwd4vV0VLoZediV99eEjUaY6KhERBZX5g55QyjvvJHT0jXJYi
 
 dns:
-  # 只监听回环：唯一的消费方是同一台机器上的 dnsmasq（127.0.0.1#5353）。
-  # 不绑 0.0.0.0 有两个原因：
-  #   1) 5353 是 mDNS 的标准端口，将来若装 umdns/avahi 会抢端口；
-  #   2) 少一个对 LAN 暴露的面。要让局域网设备直接查 AdGuard，
-  #      把这里改成 LAN 的 IP（如 10.0.0.1）即可。
+  # 只监听回环：承接同机 Open-Box（127.0.0.1:5353）的国内查询；
+  # 不绑 0.0.0.0 可避免与 mDNS（5353）冲突并减少暴露面。
   bind_hosts:
     - 127.0.0.1
   port: 5353
-  # Open-Box 的 sing-box：同时监听 UDP/TCP 7853，此处走明文 UDP
+  # 国内加密 DoH 并行查询（防运营商 DNS 劫持）
   upstream_dns:
-    - 127.0.0.1:7853
-  # 上游全是本地地址，bootstrap 只用于解析上游域名（此处用不到），
-  # 但留两个国内递归避免首次启动时的外网探测拖慢
+    - https://dns.alidns.com/dns-query
+    - https://dns.pub/dns-query
+    - https://doh.360.cn/dns-query
+  # 纯 IP bootstrap，避免解析 DoH 域名时发生冷启动依赖
   bootstrap_dns:
     - 223.5.5.5
     - 119.29.29.29
-  upstream_mode: load_balance
+  # 纯 IP 兜底：当 DoH 全部超时或异常时自动回落
+  fallback_dns:
+    - 223.5.5.5
+    - 119.29.29.29
+  upstream_mode: parallel
   upstream_timeout: 3s
   cache_enabled: true
-  cache_size: 4194304
+  cache_size: 16777216
   cache_ttl_min: 60
   cache_optimistic: true
   cache_optimistic_answer_ttl: 30s
@@ -52,9 +56,7 @@ dns:
   ratelimit: 0
   refuse_any: true
   enable_dnssec: false
-  # ⚠️ 必须关闭：若指向 dnsmasq:53，而 dnsmasq 的上游又是本服务的 5353，
-  #    PTR 查询会形成 53 → 5353 → 53 的死循环。关掉后私有地址的 PTR
-  #    直接交给上游 sing-box 处理。
+  # ⚠️ 必须关闭：避免私有地址 PTR 反查回指 dnsmasq 形成环路
   use_private_ptr_resolvers: false
   private_networks:
     - 10.0.0.0/8
@@ -76,7 +78,7 @@ filtering:
   safe_fs_patterns: []
   blocked_services:
     schedule:
-      time_zone: Local
+      time_zone: Asia/Shanghai
     ids: []
 
 filters: []
@@ -86,12 +88,12 @@ user_rules: []
 querylog:
   enabled: true
   file_enabled: true
-  interval: 7d
+  interval: 14d
   size_memory: 1000
 
 statistics:
   enabled: true
-  interval: 7d
+  interval: 30d
 
 dhcp:
   enabled: false

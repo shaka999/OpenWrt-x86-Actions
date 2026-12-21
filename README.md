@@ -210,95 +210,53 @@ go1.4-bootstrap  →  go1.17.13  →  go1.20.14  →  go1.22.12  →  go1.26.8(h
 五个 tarball 均已实测可下载（`go.dev/dl/` 全 200）。这段是本轮唯一无法离线验证的部分，
 首次构建若卡住，优先看 `build_dir_host/` 与 `dl/go1.*.src.tar.gz`。
 
-### AdGuard Home 接入方式（**已预置，开箱即用**）
+### AdGuard Home 接入方式（**方案 A：作为 Open-Box 国内直连上游**）
 
-出厂就接进 DNS 链路，**AdGuard Home 当 dnsmasq 的上游**：
-
-```
-客户端 → dnsmasq:53 → AdGuard Home:5353（过滤 / 查询日志）
-       → sing-box:7853（分流 / fakeip）→ 外网
-```
-
-路由器实测基线（2026-11-09，改动前）：
+由 Open-Box 正常接管 `dnsmasq`，**AdGuard Home 位于 Open-Box 后端专门承接国内直连 DNS 查询**：
 
 ```
-dnsmasq  : 监听所有接口 53；uci server='127.0.0.1#7853'  noresolv='1'
-sing-box : 监听 :::7853（UDP+TCP，Open-Box 的 dns-in inbound）
-5353     : 空闲（umdns 未安装、无 avahi）
-3000     : 空闲
-uid 853  : adguardhome 用户由包脚本创建，与现有无冲突
+客户端 → dnsmasq:53 → Open-Box (sing-box / mihomo):7853
+          ├─ 国内直连域名 → AdGuard Home:5353（加密 DoH / 缓存 / 过滤）→ 阿里/腾讯/360 DoH
+          └─ 海外代理域名 → FakeIP → 代理节点（不经过 AdGuard Home）
 ```
 
-#### 端口为什么是 5353 而不是 53
+#### 为什么采用方案 A（而不是放 Open-Box 前面）
 
-53 被 dnsmasq 占着，抢不到会让 procd 反复 respawn。所以 `dns.port` 下移到 **5353**
-（`files/etc/adguardhome/adguardhome.yaml`）。`bind_hosts` 只绑 `127.0.0.1` ——
-唯一消费方是同机的 dnsmasq；不绑 `0.0.0.0` 是为了不和将来的 mDNS（5353 是标准端口）冲突，
-也少一个对 LAN 暴露的面。要让局域网设备直查 AdGuard，把 `bind_hosts` 改成 `10.0.0.1`。
+- 与 Open-Box 的 `dnsmasq` 接管机制**完全零冲突**：无论何时在 Open-Box 面板重新部署，都不会踢掉 AdGuard Home 或破坏海外分流；
+- 固件升级首启不会篡改 `dnsmasq` 与 `dnsmasq-takeover.txt`，避免刷机重启后海外断网；
+- 国内查询走加密 DoH + 16 MB 乐观缓存且返回真实国内 CDN IP，国外查询走 FakeIP 直达代理零多跳。
+
+#### 端口与数据目录
+
+- `dns.port` 为 **5353**，仅监听 `127.0.0.1`（不与 `dnsmasq:53` 或 mDNS 冲突）；
+- `work_dir` 默认为 **`/opt/adguardhome`**（位于 `sda3` 持久盘，不占 tmpfs 内存，重启与升级不丢日志和统计）。
 
 #### 三份覆盖层文件
 
 | 文件 | 作用 |
 |---|---|
-| `files/etc/adguardhome/adguardhome.yaml` | 主配置：`dns.port=5353`、`upstream_dns=127.0.0.1:7853`、`http.address=0.0.0.0:3000`、schema v34 |
-| `files/etc/config/adguardhome` | uci：`enabled='1'`（覆盖上游默认 `0`） |
-| `files/etc/uci-defaults/97-adguardhome-chain` | 首启：enable 服务、`dnsmasq.server=127.0.0.1#5353`、把 Open-Box 接管状态置为 `plan=none` |
+| `files/etc/adguardhome/adguardhome.yaml` | 主配置：`dns.port=5353`、国内加密 DoH 上游 + 纯 IP `fallback_dns`、`cache_size=16MB`、`http.address=0.0.0.0:3000` |
+| `files/etc/config/adguardhome` | uci：`enabled='1'`、`work_dir='/opt/adguardhome'` |
+| `files/etc/uci-defaults/97-adguardhome-chain` | 首启：启用服务、修复目录权限、保留已有 `work_dir`（**绝不修改 `dnsmasq` 和 Open-Box**） |
 
-#### ⚠️ 和 Open-Box 的冲突（这是唯一的坑）
+#### Open-Box 对接设置
 
-Open-Box 的 `openbox_apply_takeover()`（`/opt/open-box/openwrt/initd/openbox`）在
-`plan=all` 时会把 `dnsmasq.server` **强制改回** `127.0.0.1#7853`。也就是说刷机后
-若 Open-Box 面板部署过，AdGuard 会被踢出链路。
-
-`97-adguardhome-chain` 的解法是把它自己的状态文件写成：
-
-```
-/opt/open-box/data/dnsmasq-takeover.txt:
-plan=none
-```
-
-`plan=none` 是 Open-Box **自己的语义**（init 第 172-175 行注释：「面板明确要求一个都不转发，
-原 DNS 原样」），读到这个值它就直接 `return 0`，完全不碰 dnsmasq。
-
-**但如果之后在 Open-Box 面板里点「部署」且 DNS 模式是 `dnsmasq`，它会重写这个文件为
-`plan=all` 或 `plan=domains`，AdGuard 就再次被绕过。** 两种处理：
-
-1. 面板里把 DNS 模式改成 `off`（代码里 `dns.mode` 的合法值之一是 `"off"`，
-   此时 `dnsForward='none'`，不接管）；
-2. 或者重新执行一次链路修复：
-   ```sh
-   printf 'plan=none\n' > /opt/open-box/data/dnsmasq-takeover.txt
-   uci delete dhcp.@dnsmasq[0].server
-   uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5353'
-   uci set dhcp.@dnsmasq[0].noresolv='1'
-   uci commit dhcp && /etc/init.d/dnsmasq restart
-   ```
+在 Open-Box 面板「DNS 设置」中将国内直连上游指向 `127.0.0.1:5353`（UDP）即可。
+如需绕过 AdGuard Home，只需在 Open-Box 里把国内直连 DNS 改回默认运营商/公共 DNS 即可，无需改动 `dnsmasq`。
 
 #### 不能开 `use_private_ptr_resolvers`
 
-若把 PTR 交给 `127.0.0.1:53`（dnsmasq），而 dnsmasq 的上游正是 AdGuard 的 5353，
-私有地址反查会形成 `53 → 5353 → 53` 死循环。配置里显式设为 `false`。
+配置里显式设为 `false`，避免私有地址反查形成本地环路。
 
 #### 登录
 
 - 地址：`http://10.0.0.1:3000`（LAN zone `input=ACCEPT`，无需额外防火墙规则）
-- 用户名：`admin`
-- 密码：`9DUwEmciHXhfBP`（bcrypt cost=10，已写入 yaml；**登录后请立即改**）
+- 出厂默认用户名：`admin`
+- 出厂默认密码：`9DUwEmciHXhfBP`（bcrypt cost=10，已写入 yaml；**登录后请立即改**，并把 `/etc/adguardhome/adguardhome.yaml` 加入 `/etc/sysupgrade.conf` 以便升级保留）
 
 #### 关于 filters 为什么是空的
 
-`filters: []` —— 出厂不带任何订阅列表。首次进面板勾选需要的即可
-（AdGuard 内置推荐列表含 AdGuard DNS filter / OISD 等）。
-空列表 + `filtering_enabled: true` 是合法的，只是暂时没有规则生效。
-
-#### 恢复成「不经过 AdGuard」
-
-```sh
-uci delete dhcp.@dnsmasq[0].server
-uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#7853'
-uci commit dhcp && /etc/init.d/dnsmasq restart
-/etc/init.d/adguardhome stop && /etc/init.d/adguardhome disable
-```
+`filters: []` —— 出厂不带任何订阅列表，首次进面板按需勾选即可。
 
 ### files/ 覆盖层（18 个文件：主题 15 + AdGuard 3）
 
